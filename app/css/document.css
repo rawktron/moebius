@@ -9,7 +9,8 @@
     float: left;
     width: calc(var(--sidebar-width));
     height: calc(100% - var(--statusbar-height));
-    overflow: hidden;
+    overflow-y: auto;
+    overflow-x: hidden;
 }
 #toolbar {
     position: relative;
@@ -132,6 +133,106 @@ body.dark #current_colors > canvas {
 }
 #swatches > div.selected_fg.selected_bg {
     background-image: url("../img/selected_fg.png"), url("../img/selected_bg.png");;
+}
+#layers_panel {
+    padding: 6px 4px;
+    font-size: 9px;
+}
+#layers_header {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    margin-bottom: 4px;
+}
+#layers_title {
+    font-weight: bold;
+    font-size: 9px;
+    text-transform: uppercase;
+}
+#add_layer_button {
+    width: 100%;
+    min-height: 18px;
+    border: none;
+    cursor: pointer;
+    font-size: 12px;
+    line-height: 14px;
+    border-radius: 3px;
+}
+#layers_list {
+    max-height: 160px;
+    overflow-y: auto;
+}
+.layer-row {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 3px;
+    margin-bottom: 2px;
+    background-color: rgba(0, 0, 0, 0.05);
+    cursor: pointer;
+}
+body.dark .layer-row {
+    background-color: rgba(255, 255, 255, 0.05);
+}
+.layer-row.active {
+    background-color: rgba(0, 0, 0, 0.15);
+}
+body.dark .layer-row.active {
+    background-color: rgba(255, 255, 255, 0.15);
+}
+.layer-row-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 4px;
+}
+.layer-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.layer-visibility,
+.layer-delete {
+    width: 100%;
+    min-height: 18px;
+    font-size: 9px;
+    line-height: 14px;
+    border: none;
+    border-radius: 3px;
+    cursor: pointer;
+}
+.layer-visibility {
+    background-color: rgba(0, 0, 0, 0.1);
+}
+body.dark .layer-visibility {
+    background-color: rgba(255, 255, 255, 0.1);
+}
+.layer-delete {
+    background-color: rgba(200, 64, 64, 0.2);
+}
+.layer-delete:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.layer-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+}
+.layer-active-indicator {
+    margin-left: 6px;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background-color: rgba(0, 0, 0, 0.15);
+    font-size: 8px;
+    text-transform: uppercase;
+}
+body.dark .layer-active-indicator {
+    background-color: rgba(255, 255, 255, 0.2);
 }
 #viewport {
     float: left;

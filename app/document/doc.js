@@ -2,8 +2,12 @@ const libtextmode = require("../libtextmode/libtextmode");
 const {on, send, send_sync} = require("../senders");
 const events = require("events");
 const chat = require("./ui/chat");
-const path = require("path");;
+const path = require("path");
+const fs = require("fs");
 let doc, render;
+let layers = [];
+let active_layer_id = null;
+let next_layer_id = 1;
 const actions =  {CONNECTED: 0, REFUSED: 1, JOIN: 2, LEAVE: 3, CURSOR: 4, SELECTION: 5, RESIZE_SELECTION: 6, OPERATION: 7, HIDE_CURSOR: 8, DRAW: 9, CHAT: 10, STATUS: 11, SAUCE: 12, ICE_COLORS: 13, USE_9PX_FONT: 14, CHANGE_FONT: 15, SET_CANVAS_SIZE: 16, PASTE_AS_SELECTION: 17, ROTATE: 18, FLIP_X: 19, FLIP_Y: 20, SET_BG: 21};
 const statuses = {ACTIVE: 0, IDLE: 1, AWAY: 2, WEB: 3};
 const modes = {EDITING: 0, SELECTION: 1, OPERATION: 2};
@@ -12,6 +16,324 @@ let connection;
 const SIXTEEN_COLORS_API_KEY = "mirebitqv2ualog65ifv2p1a5076soh9";
 let retention = "8035200";
 const undo_types = {INDIVIDUAL: 0, RESIZE: 1, INSERT_ROW: 2, DELETE_ROW: 3, INSERT_COLUMN: 4, DELETE_COLUMN: 5, SCROLL_CANVAS_UP: 6, SCROLL_CANVAS_DOWN: 7, SCROLL_CANVAS_LEFT: 8, SCROLL_CANVAS_RIGHT: 9};
+const fsPromises = fs.promises;
+
+function clone_block(block = {code: 32, fg: 7, bg: 0}) {
+    return Object.assign({}, block);
+}
+
+function is_transparent_block(block) {
+    if (!block) return true;
+    if (block.transparent === true) return true;
+    if (block.transparent === false) return false;
+    return block.code === 32 && (block.bg === undefined || block.bg === 0);
+}
+
+function get_layer_by_id(id) {
+    return layers.find((layer) => layer.id === id) || null;
+}
+
+function get_active_layer() {
+    return get_layer_by_id(active_layer_id);
+}
+
+function ensure_layer_capacity(layer) {
+    if (!doc) return;
+    const expected_length = doc.columns * doc.rows;
+    if (!layer.data || layer.data.length !== expected_length) {
+        const new_data = new Array(expected_length);
+        for (let i = 0; i < expected_length; i++) {
+            new_data[i] = clone_block(layer.data && layer.data[i]);
+        }
+        layer.data = new_data;
+    }
+}
+
+function create_layer_from_data(data, name, visible = true) {
+    if (!doc) return null;
+    const layer = {
+        id: next_layer_id++,
+        name: name || `Layer ${layers.length + 1}`,
+        visible,
+        data: new Array(doc.columns * doc.rows)
+    };
+    for (let i = 0; i < layer.data.length; i++) {
+        layer.data[i] = clone_block(data ? data[i] : undefined);
+    }
+    return layer;
+}
+
+function composite_block_at_index(index) {
+    let composite = null;
+    for (const layer of layers) {
+        if (!layer.visible) continue;
+        ensure_layer_capacity(layer);
+        const block = layer.data[index];
+        if (!is_transparent_block(block)) {
+            composite = clone_block(block);
+        }
+    }
+    return composite || clone_block();
+}
+
+function rebuild_composite() {
+    if (!doc) return;
+    const total = doc.columns * doc.rows;
+    if (!doc.data || doc.data.length !== total) doc.data = new Array(total);
+    for (let i = 0; i < total; i++) {
+        doc.data[i] = composite_block_at_index(i);
+    }
+}
+
+function rebuild_composite_at(x, y) {
+    if (!doc) return;
+    const index = y * doc.columns + x;
+    doc.data[index] = composite_block_at_index(index);
+    if (render) libtextmode.render_at(render, x, y, doc.data[index], doc.c64_background);
+}
+
+function reset_layers_from_doc(existing_doc) {
+    doc = existing_doc;
+    layers = [];
+    active_layer_id = null;
+    next_layer_id = 1;
+    const base_layer = create_layer_from_data(doc.data, "Layer 1");
+    if (base_layer) {
+        layers.push(base_layer);
+        active_layer_id = base_layer.id;
+    }
+    rebuild_composite();
+}
+
+function clone_block_array(blocks) {
+    if (!blocks) return undefined;
+    return blocks.map((block) => clone_block(block));
+}
+
+function find_layer_payload(layer_id, layer_payloads) {
+    if (!layer_payloads) return undefined;
+    return layer_payloads.find((entry) => entry.layerId === layer_id);
+}
+
+function layer_insert_row(y, layer_payloads) {
+    const removed = [];
+    for (const layer of layers) {
+        ensure_layer_capacity(layer);
+        const layer_doc = {columns: doc.columns, rows: doc.rows, data: layer.data};
+        const payload = find_layer_payload(layer.id, layer_payloads);
+        const removed_blocks = libtextmode.insert_row(layer_doc, y, payload ? payload.blocks : undefined);
+        layer.data = layer_doc.data;
+        removed.push({layerId: layer.id, blocks: clone_block_array(removed_blocks)});
+    }
+    rebuild_composite();
+    if (render) libtextmode.render_insert_row(doc, y, render);
+    return removed;
+}
+
+function layer_delete_row(y, layer_payloads) {
+    const removed = [];
+    for (const layer of layers) {
+        ensure_layer_capacity(layer);
+        const layer_doc = {columns: doc.columns, rows: doc.rows, data: layer.data};
+        const payload = find_layer_payload(layer.id, layer_payloads);
+        const removed_blocks = libtextmode.delete_row(layer_doc, y, payload ? payload.blocks : undefined);
+        layer.data = layer_doc.data;
+        removed.push({layerId: layer.id, blocks: clone_block_array(removed_blocks)});
+    }
+    rebuild_composite();
+    if (render) libtextmode.render_delete_row(doc, y, render);
+    return removed;
+}
+
+function layer_insert_column(x, layer_payloads) {
+    const removed = [];
+    for (const layer of layers) {
+        ensure_layer_capacity(layer);
+        const layer_doc = {columns: doc.columns, rows: doc.rows, data: layer.data};
+        const payload = find_layer_payload(layer.id, layer_payloads);
+        const removed_blocks = libtextmode.insert_column(layer_doc, x, payload ? payload.blocks : undefined);
+        layer.data = layer_doc.data;
+        removed.push({layerId: layer.id, blocks: clone_block_array(removed_blocks)});
+    }
+    rebuild_composite();
+    if (render) libtextmode.render_insert_column(doc, x, render);
+    return removed;
+}
+
+function layer_delete_column(x, layer_payloads) {
+    const removed = [];
+    for (const layer of layers) {
+        ensure_layer_capacity(layer);
+        const layer_doc = {columns: doc.columns, rows: doc.rows, data: layer.data};
+        const payload = find_layer_payload(layer.id, layer_payloads);
+        const removed_blocks = libtextmode.delete_column(layer_doc, x, payload ? payload.blocks : undefined);
+        layer.data = layer_doc.data;
+        removed.push({layerId: layer.id, blocks: clone_block_array(removed_blocks)});
+    }
+    rebuild_composite();
+    if (render) libtextmode.render_delete_column(doc, x, render);
+    return removed;
+}
+
+function layer_scroll_canvas_up() {
+    for (const layer of layers) {
+        ensure_layer_capacity(layer);
+        libtextmode.scroll_canvas_up({columns: doc.columns, rows: doc.rows, data: layer.data});
+    }
+    rebuild_composite();
+    if (render) libtextmode.render_scroll_canvas_up(doc, render);
+}
+
+function layer_scroll_canvas_down() {
+    for (const layer of layers) {
+        ensure_layer_capacity(layer);
+        libtextmode.scroll_canvas_down({columns: doc.columns, rows: doc.rows, data: layer.data});
+    }
+    rebuild_composite();
+    if (render) libtextmode.render_scroll_canvas_down(doc, render);
+}
+
+function layer_scroll_canvas_left() {
+    for (const layer of layers) {
+        ensure_layer_capacity(layer);
+        libtextmode.scroll_canvas_left({columns: doc.columns, rows: doc.rows, data: layer.data});
+    }
+    rebuild_composite();
+    if (render) libtextmode.render_scroll_canvas_left(doc, render);
+}
+
+function layer_scroll_canvas_right() {
+    for (const layer of layers) {
+        ensure_layer_capacity(layer);
+        libtextmode.scroll_canvas_right({columns: doc.columns, rows: doc.rows, data: layer.data});
+    }
+    rebuild_composite();
+    if (render) libtextmode.render_scroll_canvas_right(doc, render);
+}
+
+function snapshot_layers_state() {
+    if (!doc) return null;
+    return {
+        columns: doc.columns,
+        rows: doc.rows,
+        activeLayerId: active_layer_id,
+        layers: layers.map((layer) => ({
+            id: layer.id,
+            name: layer.name,
+            visible: layer.visible,
+            data: layer.data.map((block) => clone_block(block))
+        }))
+    };
+}
+
+function restore_layer_snapshot(snapshot) {
+    if (!snapshot) return;
+    doc.columns = snapshot.columns;
+    doc.rows = snapshot.rows;
+    layers = snapshot.layers.map((layer_snapshot) => ({
+        id: layer_snapshot.id,
+        name: layer_snapshot.name,
+        visible: layer_snapshot.visible,
+        data: layer_snapshot.data.map((block) => clone_block(block))
+    }));
+    next_layer_id = layers.reduce((max, layer) => Math.max(max, layer.id), 0) + 1;
+    active_layer_id = snapshot.activeLayerId;
+    if (!get_active_layer() && layers.length) active_layer_id = layers[0].id;
+    rebuild_composite();
+}
+
+function build_layer_filename(base_name, index, extension) {
+    if (extension && extension.length) {
+        return `${base_name}.layer-${index}${extension}`;
+    }
+    return `${base_name}.layer-${index}`;
+}
+
+async function save_layers_manifest(base_file, {save_without_sauce = false} = {}) {
+    if (!base_file || !layers.length) return;
+    const directory = path.dirname(base_file);
+    const extension = path.extname(base_file);
+    const base_name = path.basename(base_file, extension);
+    const manifest = {
+        version: 1,
+        activeLayerId: active_layer_id,
+        layers: []
+    };
+    for (let index = 0; index < layers.length; index++) {
+        const layer = layers[index];
+        const layer_filename = build_layer_filename(base_name, index + 1, extension);
+        manifest.layers.push({
+            id: layer.id,
+            name: layer.name,
+            visible: layer.visible,
+            file: layer_filename
+        });
+        const layer_doc = {...doc, data: layer.data.map((block) => clone_block(block))};
+        await libtextmode.write_file(layer_doc, path.join(directory, layer_filename), {save_without_sauce});
+    }
+    const manifest_path = path.join(directory, `${base_name}.moebius.json`);
+    await fsPromises.writeFile(manifest_path, JSON.stringify(manifest, null, 2), "utf8");
+}
+
+async function load_layers_manifest(base_file) {
+    const directory = path.dirname(base_file);
+    const extension = path.extname(base_file);
+    const base_name = path.basename(base_file, extension);
+    const manifest_path = path.join(directory, `${base_name}.moebius.json`);
+    try {
+        const manifest_content = await fsPromises.readFile(manifest_path, "utf8");
+        const manifest = JSON.parse(manifest_content);
+        if (!manifest.layers || !manifest.layers.length) return null;
+        const layer_entries = [];
+        for (let index = 0; index < manifest.layers.length; index++) {
+            const entry = manifest.layers[index];
+            const layer_filename = entry.file || build_layer_filename(base_name, index + 1, extension);
+            const layer_path = path.join(directory, layer_filename);
+            const layer_doc = await libtextmode.read_file(layer_path);
+            layer_entries.push({entry, doc: layer_doc});
+        }
+        const base_doc_source = layer_entries[0].doc;
+        const base_doc = {...base_doc_source, data: base_doc_source.data.map((block) => clone_block(block))};
+        const loaded_layers = layer_entries.map(({entry, doc}, index) => ({
+            id: (entry.id != null) ? entry.id : index + 1,
+            name: entry.name || `Layer ${index + 1}`,
+            visible: entry.visible !== false,
+            data: doc.data.map((block) => clone_block(block))
+        }));
+        return {
+            baseDoc: base_doc,
+            layers: loaded_layers,
+            activeLayerId: manifest.activeLayerId
+        };
+    } catch (error) {
+        if (error.code === "ENOENT") return null;
+        throw error;
+    }
+}
+
+function resize_layers(columns, rows) {
+    const previous_columns = doc.columns;
+    const previous_rows = doc.rows;
+    for (const layer of layers) {
+        const layer_doc = {columns: previous_columns, rows: previous_rows, data: layer.data};
+        libtextmode.resize_canvas(layer_doc, columns, rows);
+        layer.data = layer_doc.data;
+    }
+    doc.columns = columns;
+    doc.rows = rows;
+    rebuild_composite();
+}
+
+function apply_remote_draw(x, y, block) {
+    if (!layers.length) return;
+    const target_layer = layers[0];
+    ensure_layer_capacity(target_layer);
+    const index = y * doc.columns + x;
+    target_layer.data[index] = clone_block(block);
+    rebuild_composite_at(x, y);
+    send("document_changed");
+}
+
 
 on("nick", (event, value) => nick = value);
 on("group", (event, value) => group = value);
@@ -258,8 +580,7 @@ class Connection extends events.EventEmitter {
                     if (user && user.cursor) user.cursor.hide();
                     break;
                 case actions.DRAW:
-                    doc.data[data.y * doc.columns + data.x] = Object.assign(data.block);
-                    libtextmode.render_at(render, data.x, data.y, data.block, doc.c64_background);
+                    apply_remote_draw(data.x, data.y, data.block);
                     if (user) this.users[data.id].last_row = data.y;
                     break;
                 case actions.CHAT:
@@ -365,9 +686,12 @@ class Connection extends events.EventEmitter {
 }
 
 class UndoHistory extends events.EventEmitter {
-    has_latest_undo_got_this_block(x, y) {
-        for (const undo of this.undo_buffer[undo_buffer.length - 1]) {
-            if (undo.x == x && undo.y == y) return true;
+    has_latest_undo_got_this_block(layer_id, x, y) {
+        if (!this.undo_buffer.length) return false;
+        const latest = this.undo_buffer[this.undo_buffer.length - 1];
+        if (!latest || !latest.data) return false;
+        for (const undo of latest.data) {
+            if (undo.layerId === layer_id && undo.x === x && undo.y === y) return true;
         }
         return false;
     }
@@ -391,24 +715,24 @@ class UndoHistory extends events.EventEmitter {
     }
 
     push_resize() {
-        this.start_chunk(undo_types.RESIZE, libtextmode.get_all_blocks(doc));
+        this.start_chunk(undo_types.RESIZE, snapshot_layers_state());
     }
 
     undo_individual(undos) {
         const redos = [];
         for (let undo_i = undos.length - 1; undo_i >= 0; undo_i--) {
             const undo = undos[undo_i];
-            const block = doc.data[doc.columns * undo.y + undo.x];
-            if (undo.cursor) {
-                redos.push({...Object.assign(block), x: undo.x, y: undo.y, cursor: Object.assign(undo.cursor)});
-            } else {
-                redos.push({...Object.assign(block), x: undo.x, y: undo.y});
-            }
-            block.code = undo.code;
-            block.fg = undo.fg;
-            block.bg = undo.bg;
-            libtextmode.render_at(render, undo.x, undo.y, block, doc.c64_background);
-            if (connection) connection.draw(undo.x, undo.y, block);
+            const layer = get_layer_by_id(undo.layerId);
+            if (!layer) continue;
+            ensure_layer_capacity(layer);
+            const index = doc.columns * undo.y + undo.x;
+            const current_block = clone_block(layer.data[index]);
+            const redo_entry = {layerId: undo.layerId, x: undo.x, y: undo.y, block: current_block};
+            if (undo.cursor) redo_entry.cursor = Object.assign({}, undo.cursor);
+            redos.push(redo_entry);
+            layer.data[index] = clone_block(undo.block);
+            rebuild_composite_at(undo.x, undo.y);
+            if (connection) connection.draw(undo.x, undo.y, doc.data[index]);
             if (undo.cursor) this.emit("move_to", undo.cursor.prev_x, undo.cursor.prev_y);
         }
         this.redo_buffer.push({type: undo_types.INDIVIDUAL, data: redos});
@@ -418,55 +742,48 @@ class UndoHistory extends events.EventEmitter {
         const undos = [];
         for (let redo_i = redos.length - 1; redo_i >= 0; redo_i--) {
             const redo = redos[redo_i];
-            const block = doc.data[doc.columns * redo.y + redo.x];
-            if (redo.cursor) {
-                undos.push({...Object.assign(block), x: redo.x, y: redo.y, cursor: Object.assign(redo.cursor)});
-            } else {
-                undos.push({...Object.assign(block), x: redo.x, y: redo.y});
-            }
-            block.code = redo.code;
-            block.fg = redo.fg;
-            block.bg = redo.bg;
-            libtextmode.render_at(render, redo.x, redo.y, block, doc.c64_background);
-            if (connection) connection.draw(redo.x, redo.y, block);
+            const layer = get_layer_by_id(redo.layerId);
+            if (!layer) continue;
+            ensure_layer_capacity(layer);
+            const index = doc.columns * redo.y + redo.x;
+            const current_block = clone_block(layer.data[index]);
+            const undo_entry = {layerId: redo.layerId, x: redo.x, y: redo.y, block: current_block};
+            if (redo.cursor) undo_entry.cursor = Object.assign({}, redo.cursor);
+            undos.push(undo_entry);
+            layer.data[index] = clone_block(redo.block);
+            rebuild_composite_at(redo.x, redo.y);
+            if (connection) connection.draw(redo.x, redo.y, doc.data[index]);
             if (redo.cursor) this.emit("move_to", redo.cursor.post_x, redo.cursor.post_y);
         }
         this.undo_buffer.push({type: undo_types.INDIVIDUAL, data: undos});
     }
 
-    copy_blocks(blocks) {
-        doc.columns = blocks.columns;
-        doc.rows = blocks.rows;
-        doc.data = new Array(doc.columns * doc.rows);
-        for (let i = 0; i < doc.data.length; i++) doc.data[i] = Object.assign(blocks.data[i]);
-    }
-
-    undo_resize(blocks) {
-        this.redo_buffer.push({type: undo_types.RESIZE, data: libtextmode.get_all_blocks(doc)});
-        this.copy_blocks(blocks);
+    undo_resize(snapshot) {
+        this.redo_buffer.push({type: undo_types.RESIZE, data: snapshot_layers_state()});
+        restore_layer_snapshot(snapshot);
         this.emit("resize");
     }
 
-    redo_resize(blocks) {
-        this.undo_buffer.push({type: undo_types.RESIZE, data: libtextmode.get_all_blocks(doc)});
-        this.copy_blocks(blocks);
+    redo_resize(snapshot) {
+        this.undo_buffer.push({type: undo_types.RESIZE, data: snapshot_layers_state()});
+        restore_layer_snapshot(snapshot);
         this.emit("resize");
     }
 
-    push_insert_row(y, blocks) {
-        this.start_chunk(undo_types.INSERT_ROW, {y, blocks});
+    push_insert_row(y, layer_data) {
+        this.start_chunk(undo_types.INSERT_ROW, {y, layers: layer_data});
     }
 
-    push_delete_row(y, blocks) {
-        this.start_chunk(undo_types.DELETE_ROW, {y, blocks});
+    push_delete_row(y, layer_data) {
+        this.start_chunk(undo_types.DELETE_ROW, {y, layers: layer_data});
     }
 
-    push_insert_column(x, blocks) {
-        this.start_chunk(undo_types.INSERT_COLUMN, {x, blocks});
+    push_insert_column(x, layer_data) {
+        this.start_chunk(undo_types.INSERT_COLUMN, {x, layers: layer_data});
     }
 
-    push_delete_column(x, blocks) {
-        this.start_chunk(undo_types.DELETE_COLUMN, {x, blocks});
+    push_delete_column(x, layer_data) {
+        this.start_chunk(undo_types.DELETE_COLUMN, {x, layers: layer_data});
     }
 
     push_scroll_canvas_up() {
@@ -486,91 +803,83 @@ class UndoHistory extends events.EventEmitter {
     }
 
     undo_insert_row(data) {
-        this.redo_buffer.push({type: undo_types.DELETE_ROW, data: {y: data.y, blocks: libtextmode.delete_row(doc, data.y, data.blocks)}});
-        libtextmode.render_delete_row(doc, data.y, render);
+        const redo_layers = layer_delete_row(data.y, data.layers);
+        this.redo_buffer.push({type: undo_types.DELETE_ROW, data: {y: data.y, layers: redo_layers}});
     }
 
     undo_delete_row(data) {
-        this.redo_buffer.push({type: undo_types.INSERT_ROW, data: {y: data.y, blocks: libtextmode.insert_row(doc, data.y, data.blocks)}});
-        libtextmode.render_insert_row(doc, data.y, render);
+        const redo_layers = layer_insert_row(data.y, data.layers);
+        this.redo_buffer.push({type: undo_types.INSERT_ROW, data: {y: data.y, layers: redo_layers}});
     }
 
     undo_insert_column(data) {
-        this.redo_buffer.push({type: undo_types.DELETE_COLUMN, data: {x: data.x, blocks: libtextmode.delete_column(doc, data.x, data.blocks)}});
-        libtextmode.render_delete_column(doc, data.x, render);
+        const redo_layers = layer_delete_column(data.x, data.layers);
+        this.redo_buffer.push({type: undo_types.DELETE_COLUMN, data: {x: data.x, layers: redo_layers}});
     }
 
     undo_delete_column(data) {
-        this.redo_buffer.push({type: undo_types.INSERT_COLUMN, data: {x: data.x, blocks: libtextmode.insert_column(doc, data.x, data.blocks)}});
-        libtextmode.render_insert_column(doc, data.x, render);
+        const redo_layers = layer_insert_column(data.x, data.layers);
+        this.redo_buffer.push({type: undo_types.INSERT_COLUMN, data: {x: data.x, layers: redo_layers}});
     }
 
     undo_scroll_canvas_up() {
-        libtextmode.scroll_canvas_down(doc);
+        layer_scroll_canvas_down();
         this.redo_buffer.push({type: undo_types.SCROLL_CANVAS_DOWN, data: []});
-        libtextmode.render_scroll_canvas_down(doc, render);
     }
 
     undo_scroll_canvas_down() {
-        libtextmode.scroll_canvas_up(doc);
+        layer_scroll_canvas_up();
         this.redo_buffer.push({type: undo_types.SCROLL_CANVAS_UP, data: []});
-        libtextmode.render_scroll_canvas_up(doc, render);
     }
 
     undo_scroll_canvas_left() {
-        libtextmode.scroll_canvas_right(doc);
+        layer_scroll_canvas_right();
         this.redo_buffer.push({type: undo_types.SCROLL_CANVAS_RIGHT, data: []});
-        libtextmode.render_scroll_canvas_right(doc, render);
     }
 
     undo_scroll_canvas_right() {
-        libtextmode.scroll_canvas_left(doc);
+        layer_scroll_canvas_left();
         this.redo_buffer.push({type: undo_types.SCROLL_CANVAS_LEFT, data: []});
-        libtextmode.render_scroll_canvas_left(doc, render);
     }
 
     redo_scroll_canvas_up() {
-        libtextmode.scroll_canvas_down(doc);
+        layer_scroll_canvas_down();
         this.undo_buffer.push({type: undo_types.SCROLL_CANVAS_DOWN, data: []});
-        libtextmode.render_scroll_canvas_down(doc, render);
     }
 
     redo_scroll_canvas_down() {
-        libtextmode.scroll_canvas_up(doc);
+        layer_scroll_canvas_up();
         this.undo_buffer.push({type: undo_types.SCROLL_CANVAS_UP, data: []});
-        libtextmode.render_scroll_canvas_up(doc, render);
     }
 
     redo_scroll_canvas_left() {
-        libtextmode.scroll_canvas_right(doc);
+        layer_scroll_canvas_right();
         this.undo_buffer.push({type: undo_types.SCROLL_CANVAS_RIGHT, data: []});
-        libtextmode.render_scroll_canvas_right(doc, render);
     }
 
     redo_scroll_canvas_right() {
-        libtextmode.scroll_canvas_left(doc);
+        layer_scroll_canvas_left();
         this.undo_buffer.push({type: undo_types.SCROLL_CANVAS_LEFT, data: []});
-        libtextmode.render_scroll_canvas_left(doc, render);
     }
 
     redo_insert_row(data) {
-        this.undo_buffer.push({type: undo_types.DELETE_ROW, data: {y: data.y, blocks: libtextmode.delete_row(doc, data.y, data.blocks)}});
-        libtextmode.render_delete_row(doc, data.y, render);
+        const undo_layers = layer_delete_row(data.y, data.layers);
+        this.undo_buffer.push({type: undo_types.DELETE_ROW, data: {y: data.y, layers: undo_layers}});
     }
 
     redo_delete_row(data) {
-        this.undo_buffer.push({type: undo_types.INSERT_ROW, data: {y: data.y, blocks: libtextmode.insert_row(doc, data.y, data.blocks)}});
-        libtextmode.render_insert_row(doc, data.y, render);
+        const undo_layers = layer_insert_row(data.y, data.layers);
+        this.undo_buffer.push({type: undo_types.INSERT_ROW, data: {y: data.y, layers: undo_layers}});
     }
 
     redo_insert_column(data) {
-        this.undo_buffer.push({type: undo_types.DELETE_COLUMN, data: {x: data.x, blocks: libtextmode.delete_column(doc, data.x, data.blocks)}});
-        libtextmode.render_delete_column(doc, data.x, render);
+        const undo_layers = layer_delete_column(data.x, data.layers);
+        this.undo_buffer.push({type: undo_types.DELETE_COLUMN, data: {x: data.x, layers: undo_layers}});
     }
 
     redo_delete_column(data) {
-        this.undo_buffer.push({type: undo_types.INSERT_COLUMN, data: {x: data.x, blocks: libtextmode.insert_column(doc, data.x, data.blocks)}});
-        libtextmode.render_insert_column(doc, data.x, render);
+        const undo_layers = layer_insert_column(data.x, data.layers);
+        this.undo_buffer.push({type: undo_types.INSERT_COLUMN, data: {x: data.x, layers: undo_layers}});
     }
 
     undo() {
@@ -613,12 +922,10 @@ class UndoHistory extends events.EventEmitter {
         }
     }
 
-    push(x, y, block, cursor) {
-        if (cursor) {
-            this.undo_buffer[this.undo_buffer.length - 1].data.push({x, y, ...Object.assign(block), cursor: Object.assign(cursor)});
-        } else {
-            this.undo_buffer[this.undo_buffer.length - 1].data.push({x, y, ...Object.assign(block)});
-        }
+    push(layer_id, x, y, block, cursor) {
+        const entry = {layerId: layer_id, x, y, block: clone_block(block)};
+        if (cursor) entry.cursor = Object.assign({}, cursor);
+        this.undo_buffer[this.undo_buffer.length - 1].data.push(entry);
     }
 
     constructor(undo_move_to) {
@@ -633,6 +940,8 @@ class UndoHistory extends events.EventEmitter {
 
 class TextModeDoc extends events.EventEmitter {
     async start_rendering() {
+        if (!doc) return;
+        rebuild_composite();
         const big_data = (doc.data.length > 80 * 1000);
         if (big_data) this.emit("start_rendering");
         render = await libtextmode.render_split(doc);
@@ -649,9 +958,12 @@ class TextModeDoc extends events.EventEmitter {
     }
 
     async new_document({columns, rows, title, author, group, date, palette, font_name, use_9px_font, ice_colors, comments, data}) {
-        doc = libtextmode.new_document({columns, rows, title, author, group, date, palette, font_name, use_9px_font, ice_colors, comments, data});
+        const fresh_doc = libtextmode.new_document({columns, rows, title, author, group, date, palette, font_name, use_9px_font, ice_colors, comments, data});
+        reset_layers_from_doc(fresh_doc);
         await this.start_rendering();
         this.emit("new_document");
+        this.emit("active_layer_changed", active_layer_id);
+        this.emit("layers_changed", this.layer_state());
         this.ready();
     }
 
@@ -700,7 +1012,7 @@ class TextModeDoc extends events.EventEmitter {
         });
         connection.on("set_canvas_size", (columns, rows) => {
             this.undo_history.reset_undos();
-            libtextmode.resize_canvas(doc, columns, rows);
+            resize_layers(columns, rows);
             document.getElementById("drawing_grid").classList.add("hidden");
             send("uncheck_all_guides");
             this.start_rendering();
@@ -779,15 +1091,20 @@ class TextModeDoc extends events.EventEmitter {
 
     change_data(x, y, code, fg, bg, prev_cursor, cursor, mirrored = true) {
         if (x < 0 || x >= doc.columns || y < 0 || y >= doc.rows) return;
+        const layer = get_active_layer();
+        if (!layer) return;
+        ensure_layer_capacity(layer);
         const i = doc.columns * y + x;
+        const previous_block = clone_block(layer.data[i]);
         if (prev_cursor) {
-            this.undo_history.push(x, y, doc.data[i], {prev_x: prev_cursor.prev_x, prev_y: prev_cursor.prev_y, post_x: cursor.x, post_y: cursor.y});
+            this.undo_history.push(layer.id, x, y, previous_block, {prev_x: prev_cursor.prev_x, prev_y: prev_cursor.prev_y, post_x: cursor.x, post_y: cursor.y});
         } else {
-            this.undo_history.push(x, y, doc.data[i]);
+            this.undo_history.push(layer.id, x, y, previous_block);
         }
-        doc.data[i] = {code, fg, bg};
-        libtextmode.render_at(render, x, y, doc.data[i], doc.c64_background);
-        if (connection) connection.draw(x, y, doc.data[i]);
+        layer.data[i] = {code, fg, bg};
+        rebuild_composite_at(x, y);
+        const composite_block = doc.data[i];
+        if (connection) connection.draw(x, y, composite_block);
         if (this.mirror_mode && mirrored) {
             const opposing_x = Math.floor(doc.columns / 2) - (x - Math.ceil(doc.columns / 2)) - 1;
             this.change_data(opposing_x, y, libtextmode.flip_code_x(code), fg, bg, undefined, undefined, false);
@@ -885,7 +1202,7 @@ class TextModeDoc extends events.EventEmitter {
         } else {
             this.undo_history.reset_undos();
         }
-        libtextmode.resize_canvas(doc, columns, rows);
+        resize_layers(columns, rows);
         document.getElementById("drawing_grid").classList.add("hidden");
         send("uncheck_all_guides");
         this.start_rendering();
@@ -1019,69 +1336,159 @@ class TextModeDoc extends events.EventEmitter {
 
     insert_row(y) {
         if (connection) return;
-        this.undo_history.push_insert_row(y, libtextmode.insert_row(doc, y));
-        libtextmode.render_insert_row(doc, y, render);
+        const removed = layer_insert_row(y);
+        this.undo_history.push_insert_row(y, removed);
     }
 
     delete_row(y) {
         if (connection) return;
-        this.undo_history.push_delete_row(y, libtextmode.delete_row(doc, y));
-        libtextmode.render_delete_row(doc, y, render);
+        const removed = layer_delete_row(y);
+        this.undo_history.push_delete_row(y, removed);
     }
 
     insert_column(x) {
         if (connection) return;
-        this.undo_history.push_insert_column(x, libtextmode.insert_column(doc, x));
-        libtextmode.render_insert_column(doc, x, render);
+        const removed = layer_insert_column(x);
+        this.undo_history.push_insert_column(x, removed);
     }
 
     delete_column(x) {
         if (connection) return;
-        this.undo_history.push_delete_column(x, libtextmode.delete_column(doc, x));
-        libtextmode.render_delete_column(doc, x, render);
+        const removed = layer_delete_column(x);
+        this.undo_history.push_delete_column(x, removed);
     }
 
     scroll_canvas_up() {
         if (connection) return;
-        libtextmode.scroll_canvas_up(doc);
-        libtextmode.render_scroll_canvas_up(doc, render);
+        layer_scroll_canvas_up();
         this.undo_history.push_scroll_canvas_up();
     }
 
     scroll_canvas_down() {
         if (connection) return;
-        libtextmode.scroll_canvas_down(doc);
-        libtextmode.render_scroll_canvas_down(doc, render);
+        layer_scroll_canvas_down();
         this.undo_history.push_scroll_canvas_down();
     }
 
     scroll_canvas_left() {
         if (connection) return;
-        libtextmode.scroll_canvas_left(doc);
-        libtextmode.render_scroll_canvas_left(doc, render);
+        layer_scroll_canvas_left();
         this.undo_history.push_scroll_canvas_left();
     }
 
     scroll_canvas_right() {
         if (connection) return;
-        libtextmode.scroll_canvas_right(doc);
-        libtextmode.render_scroll_canvas_right(doc, render);
+        layer_scroll_canvas_right();
         this.undo_history.push_scroll_canvas_right();
     }
 
+    layer_state() {
+        return layers.map((layer, index) => ({
+            id: layer.id,
+            name: layer.name,
+            visible: layer.visible,
+            active: layer.id === active_layer_id,
+            index
+        }));
+    }
+
+    get_layers() {
+        return this.layer_state();
+    }
+
+    get_active_layer_id() {
+        return active_layer_id;
+    }
+
+    set_active_layer(layer_id) {
+        if (active_layer_id === layer_id) return;
+        const layer = get_layer_by_id(layer_id);
+        if (!layer) return;
+        active_layer_id = layer_id;
+        this.emit("active_layer_changed", layer_id);
+        this.emit("layers_changed", this.layer_state());
+    }
+
+    create_layer(name) {
+        const layer = create_layer_from_data(null, name);
+        if (!layer) return;
+        layers.push(layer);
+        active_layer_id = layer.id;
+        rebuild_composite();
+        this.start_rendering();
+        this.emit("active_layer_changed", active_layer_id);
+        this.emit("layers_changed", this.layer_state());
+        if (!connection) send("document_changed");
+    }
+
+    delete_layer(layer_id) {
+        if (layers.length <= 1) return;
+        const index = layers.findIndex((layer) => layer.id === layer_id);
+        if (index === -1) return;
+        layers.splice(index, 1);
+        if (!get_active_layer() && layers.length) {
+            const fallback = layers[Math.min(index, layers.length - 1)];
+            active_layer_id = fallback ? fallback.id : null;
+        }
+        rebuild_composite();
+        this.start_rendering();
+        this.emit("active_layer_changed", active_layer_id);
+        this.emit("layers_changed", this.layer_state());
+        if (!connection) send("document_changed");
+    }
+
+    rename_layer(layer_id, name) {
+        const layer = get_layer_by_id(layer_id);
+        if (!layer) return;
+        layer.name = name;
+        this.emit("layers_changed", this.layer_state());
+        if (!connection) send("document_changed");
+    }
+
+    set_layer_visibility(layer_id, visible) {
+        const layer = get_layer_by_id(layer_id);
+        if (!layer || layer.visible === visible) return;
+        layer.visible = visible;
+        rebuild_composite();
+        this.start_rendering();
+        this.emit("layers_changed", this.layer_state());
+        if (!connection) send("document_changed");
+    }
+
     async open(file) {
-        doc = await libtextmode.read_file(file);
+        const manifest = await load_layers_manifest(file);
+        if (manifest) {
+            reset_layers_from_doc(manifest.baseDoc);
+            layers = manifest.layers;
+            if (layers.length === 0) {
+                const fallback_doc = await libtextmode.read_file(file);
+                reset_layers_from_doc(fallback_doc);
+            } else {
+                for (const layer of layers) ensure_layer_capacity(layer);
+                next_layer_id = layers.reduce((max, layer) => Math.max(max, layer.id), 0) + 1;
+                active_layer_id = manifest.activeLayerId;
+                if (!get_active_layer()) active_layer_id = layers[0].id;
+                rebuild_composite();
+            }
+        } else {
+            const opened_doc = await libtextmode.read_file(file);
+            reset_layers_from_doc(opened_doc);
+        }
         this.undo_history.reset_undos();
         this.file = file;
         await this.start_rendering();
         this.emit("new_document");
+        this.emit("active_layer_changed", active_layer_id);
+        this.emit("layers_changed", this.layer_state());
         this.ready();
         send("set_file", {file: this.file});
     }
 
     async save(save_without_sauce) {
         if (!this.file) return;
+        rebuild_composite();
         await libtextmode.write_file(this, this.file, {save_without_sauce});
+        await save_layers_manifest(this.file, {save_without_sauce});
         if (!connection) send("set_file", {file: this.file});
     }
 
@@ -1102,18 +1509,22 @@ class TextModeDoc extends events.EventEmitter {
     }
 
     async save_backup(file) {
+        rebuild_composite();
         await libtextmode.write_file(this, file);
     }
 
     async export_as_utf8(file) {
+        rebuild_composite();
         await libtextmode.write_file(this, file, {utf8: true});
     }
 
     export_as_png(file) {
+        rebuild_composite();
         libtextmode.export_as_png(this, render, file);
     }
 
     export_as_apng(file) {
+        rebuild_composite();
         libtextmode.export_as_apng(render, file);
     }
 

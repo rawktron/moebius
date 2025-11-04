@@ -6,6 +6,7 @@ const {HourlySaver} = require("./hourly_saver");
 const {remove_ice_colors} = require("./libtextmode/libtextmode");
 let hourly_saver, backup_folder;
 require("./document/ui/canvas");
+require("./document/ui/layers");
 require("./document/tools/select");
 require("./document/tools/brush");
 require("./document/tools/shifter");
