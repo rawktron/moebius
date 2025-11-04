@@ -150,7 +150,8 @@ body.dark #current_colors > canvas {
     font-size: 9px;
     text-transform: uppercase;
 }
-#add_layer_button {
+#add_layer_button,
+#flatten_layers_button {
     width: 100%;
     min-height: 18px;
     border: none;
@@ -158,6 +159,9 @@ body.dark #current_colors > canvas {
     font-size: 12px;
     line-height: 14px;
     border-radius: 3px;
+}
+#flatten_layers_button {
+    margin-top: 4px;
 }
 #layers_list {
     max-height: 160px;
@@ -193,6 +197,35 @@ body.dark .layer-row.active {
     display: flex;
     flex-direction: column;
     gap: 4px;
+}
+.layer-order-controls {
+    display: flex;
+    gap: 4px;
+}
+.layer-action-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.layer-move-up,
+.layer-move-down {
+    flex: 1 1 0;
+    min-height: 18px;
+    font-size: 9px;
+    line-height: 14px;
+    border: none;
+    border-radius: 3px;
+    cursor: pointer;
+    background-color: rgba(0, 0, 0, 0.08);
+}
+body.dark .layer-move-up,
+body.dark .layer-move-down {
+    background-color: rgba(255, 255, 255, 0.08);
+}
+.layer-move-up:disabled,
+.layer-move-down:disabled {
+    opacity: 0.4;
+    cursor: default;
 }
 .layer-visibility,
 .layer-delete {

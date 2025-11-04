@@ -15,7 +15,7 @@ let nick, group;
 let connection;
 const SIXTEEN_COLORS_API_KEY = "mirebitqv2ualog65ifv2p1a5076soh9";
 let retention = "8035200";
-const undo_types = {INDIVIDUAL: 0, RESIZE: 1, INSERT_ROW: 2, DELETE_ROW: 3, INSERT_COLUMN: 4, DELETE_COLUMN: 5, SCROLL_CANVAS_UP: 6, SCROLL_CANVAS_DOWN: 7, SCROLL_CANVAS_LEFT: 8, SCROLL_CANVAS_RIGHT: 9};
+const undo_types = {INDIVIDUAL: 0, RESIZE: 1, INSERT_ROW: 2, DELETE_ROW: 3, INSERT_COLUMN: 4, DELETE_COLUMN: 5, SCROLL_CANVAS_UP: 6, SCROLL_CANVAS_DOWN: 7, SCROLL_CANVAS_LEFT: 8, SCROLL_CANVAS_RIGHT: 9, LAYER_REORDER: 10, LAYER_FLATTEN: 11};
 const fsPromises = fs.promises;
 
 function clone_block(block = {code: 32, fg: 7, bg: 0}) {
@@ -686,6 +686,15 @@ class Connection extends events.EventEmitter {
 }
 
 class UndoHistory extends events.EventEmitter {
+    constructor(doc_ref) {
+        super();
+        this.doc_ref = doc_ref;
+        on("undo", (event) => this.undo());
+        on("redo", (event) => this.redo());
+        this.undo_buffer = [];
+        this.redo_buffer = [];
+    }
+
     has_latest_undo_got_this_block(layer_id, x, y) {
         if (!this.undo_buffer.length) return false;
         const latest = this.undo_buffer[this.undo_buffer.length - 1];
@@ -882,6 +891,36 @@ class UndoHistory extends events.EventEmitter {
         this.undo_buffer.push({type: undo_types.INSERT_COLUMN, data: {x: data.x, layers: undo_layers}});
     }
 
+    undo_layer_operation(type, snapshot) {
+        if (!snapshot) return;
+        const redo_snapshot = snapshot_layers_state();
+        this.doc_ref.apply_layer_snapshot(snapshot);
+        this.redo_buffer.push({type, data: redo_snapshot});
+    }
+
+    redo_layer_operation(type, snapshot) {
+        if (!snapshot) return;
+        const undo_snapshot = snapshot_layers_state();
+        this.doc_ref.apply_layer_snapshot(snapshot);
+        this.undo_buffer.push({type, data: undo_snapshot});
+    }
+
+    undo_layer_reorder(snapshot) {
+        this.undo_layer_operation(undo_types.LAYER_REORDER, snapshot);
+    }
+
+    redo_layer_reorder(snapshot) {
+        this.redo_layer_operation(undo_types.LAYER_REORDER, snapshot);
+    }
+
+    undo_layer_flatten(snapshot) {
+        this.undo_layer_operation(undo_types.LAYER_FLATTEN, snapshot);
+    }
+
+    redo_layer_flatten(snapshot) {
+        this.redo_layer_operation(undo_types.LAYER_FLATTEN, snapshot);
+    }
+
     undo() {
         if (this.undo_buffer.length) {
             const undo = this.undo_buffer.pop();
@@ -896,6 +935,8 @@ class UndoHistory extends events.EventEmitter {
                 case undo_types.SCROLL_CANVAS_DOWN: this.undo_scroll_canvas_down(); break;
                 case undo_types.SCROLL_CANVAS_LEFT: this.undo_scroll_canvas_left(); break;
                 case undo_types.SCROLL_CANVAS_RIGHT: this.undo_scroll_canvas_right(); break;
+                case undo_types.LAYER_REORDER: this.undo_layer_reorder(undo.data); break;
+                case undo_types.LAYER_FLATTEN: this.undo_layer_flatten(undo.data); break;
             }
             send("enable_redo");
             if (this.undo_buffer.length == 0) send("disable_undo");
@@ -916,6 +957,8 @@ class UndoHistory extends events.EventEmitter {
                 case undo_types.SCROLL_CANVAS_DOWN: this.redo_scroll_canvas_down(); break;
                 case undo_types.SCROLL_CANVAS_LEFT: this.redo_scroll_canvas_left(); break;
                 case undo_types.SCROLL_CANVAS_RIGHT: this.redo_scroll_canvas_right(); break;
+                case undo_types.LAYER_REORDER: this.redo_layer_reorder(redo.data); break;
+                case undo_types.LAYER_FLATTEN: this.redo_layer_flatten(redo.data); break;
             }
             send("enable_undo");
             if (this.redo_buffer.length == 0) send("disable_redo");
@@ -928,14 +971,6 @@ class UndoHistory extends events.EventEmitter {
         this.undo_buffer[this.undo_buffer.length - 1].data.push(entry);
     }
 
-    constructor(undo_move_to) {
-        super();
-        this.undo_move_to = undo_move_to;
-        on("undo", (event) => this.undo());
-        on("redo", (event) => this.redo());
-        this.undo_buffer = [];
-        this.redo_buffer = [];
-    }
 }
 
 class TextModeDoc extends events.EventEmitter {
@@ -1400,6 +1435,15 @@ class TextModeDoc extends events.EventEmitter {
         return active_layer_id;
     }
 
+    apply_layer_snapshot(snapshot) {
+        if (!snapshot) return;
+        restore_layer_snapshot(snapshot);
+        this.emit("active_layer_changed", active_layer_id);
+        this.emit("layers_changed", this.layer_state());
+        this.start_rendering();
+        if (!connection) send("document_changed");
+    }
+
     set_active_layer(layer_id) {
         if (active_layer_id === layer_id) return;
         const layer = get_layer_by_id(layer_id);
@@ -1451,6 +1495,56 @@ class TextModeDoc extends events.EventEmitter {
         layer.visible = visible;
         rebuild_composite();
         this.start_rendering();
+        this.emit("layers_changed", this.layer_state());
+        if (!connection) send("document_changed");
+    }
+
+    move_layer(layer_id, new_index) {
+        if (connection) return;
+        const current_index = layers.findIndex((layer) => layer.id === layer_id);
+        if (current_index === -1) return;
+        const clamped_index = Math.max(0, Math.min(new_index, layers.length - 1));
+        if (clamped_index === current_index) return;
+        this.undo_history.start_chunk(undo_types.LAYER_REORDER, snapshot_layers_state());
+        const [layer] = layers.splice(current_index, 1);
+        layers.splice(clamped_index, 0, layer);
+        rebuild_composite();
+        this.start_rendering();
+        this.emit("layers_changed", this.layer_state());
+        if (!connection) send("document_changed");
+    }
+
+    move_layer_up(layer_id) {
+        const current_index = layers.findIndex((layer) => layer.id === layer_id);
+        if (current_index === -1 || current_index >= layers.length - 1) return;
+        this.move_layer(layer_id, current_index + 1);
+    }
+
+    move_layer_down(layer_id) {
+        const current_index = layers.findIndex((layer) => layer.id === layer_id);
+        if (current_index <= 0) return;
+        this.move_layer(layer_id, current_index - 1);
+    }
+
+    flatten_layers() {
+        if (connection) return;
+        if (layers.length <= 1) return;
+        const active_layer = get_active_layer();
+        if (!active_layer) return;
+        this.undo_history.start_chunk(undo_types.LAYER_FLATTEN, snapshot_layers_state());
+        rebuild_composite();
+        const total = doc.columns * doc.rows;
+        const merged_data = new Array(total);
+        for (let i = 0; i < total; i++) {
+            merged_data[i] = clone_block(doc.data[i]);
+        }
+        active_layer.data = merged_data;
+        active_layer.visible = true;
+        layers = layers.filter((layer) => layer.id === active_layer.id);
+        next_layer_id = active_layer.id + 1;
+        rebuild_composite();
+        this.start_rendering();
+        this.emit("active_layer_changed", active_layer_id);
         this.emit("layers_changed", this.layer_state());
         if (!connection) send("document_changed");
     }
@@ -1532,7 +1626,7 @@ class TextModeDoc extends events.EventEmitter {
         super();
         this.init = false;
         this.mirror_mode = false;
-        this.undo_history = new UndoHistory();
+        this.undo_history = new UndoHistory(this);
         this.undo_history.on("resize", () => this.start_rendering());
         on("ice_colors", (event, value) => this.ice_colors = value);
         on("use_9px_font", (event, value) => this.use_9px_font = value);

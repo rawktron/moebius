@@ -6,6 +6,7 @@ function $(id) {
 
 let list_element;
 let add_button;
+let flatten_button;
 
 function render_layers(layers = []) {
     if (!list_element) return;
@@ -47,6 +48,26 @@ function render_layers(layers = []) {
             name_span.appendChild(active_badge);
         }
 
+        const move_up_button = document.createElement("button");
+        move_up_button.classList.add("layer-move-up");
+        move_up_button.textContent = "▲";
+        move_up_button.title = "Move layer up";
+        move_up_button.disabled = layer.index === layers.length - 1;
+        move_up_button.addEventListener("click", (event) => {
+            event.stopPropagation();
+            doc.move_layer_up(layer.id);
+        });
+
+        const move_down_button = document.createElement("button");
+        move_down_button.classList.add("layer-move-down");
+        move_down_button.textContent = "▼";
+        move_down_button.title = "Move layer down";
+        move_down_button.disabled = layer.index === 0;
+        move_down_button.addEventListener("click", (event) => {
+            event.stopPropagation();
+            doc.move_layer_down(layer.id);
+        });
+
         const delete_button = document.createElement("button");
         delete_button.classList.add("layer-delete");
         delete_button.textContent = "Del";
@@ -63,26 +84,47 @@ function render_layers(layers = []) {
         header.classList.add("layer-row-header");
         header.appendChild(name_span);
 
+        const order_controls = document.createElement("div");
+        order_controls.classList.add("layer-order-controls");
+        order_controls.appendChild(move_up_button);
+        order_controls.appendChild(move_down_button);
+
+        const action_controls = document.createElement("div");
+        action_controls.classList.add("layer-action-controls");
+        action_controls.appendChild(visibility_button);
+        action_controls.appendChild(delete_button);
+
         const controls = document.createElement("div");
         controls.classList.add("layer-controls");
-        controls.appendChild(visibility_button);
-        controls.appendChild(delete_button);
+        controls.appendChild(order_controls);
+        controls.appendChild(action_controls);
 
         row.appendChild(header);
         row.appendChild(controls);
         list_element.appendChild(row);
     }
+    if (flatten_button) flatten_button.disabled = layers.length <= 1;
 }
 
 function init() {
     if (list_element) return;
     list_element = $("layers_list");
     add_button = $("add_layer_button");
+    flatten_button = $("flatten_layers_button");
     if (add_button) {
         add_button.addEventListener("click", (event) => {
             event.preventDefault();
             event.stopPropagation();
             doc.create_layer();
+        });
+    }
+    if (flatten_button) {
+        flatten_button.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (doc.get_layers().length <= 1) return;
+            const confirmed = window.confirm("Flatten all visible layers into the active layer? This can be undone.");
+            if (confirmed) doc.flatten_layers();
         });
     }
     if (list_element) {
