@@ -1,5 +1,5 @@
 :root {
-    --sidebar-width: 48px;
+    --sidebar-width: 72px;
     --toolbar-height: 48px;
     --statusbar-height: 22px;
     --preview-width: 300px;
@@ -20,7 +20,7 @@
 }
 .tool {
     opacity: 0.7;
-    width: 48px;
+    width: var(--sidebar-width);
     height: 36px;
     background-position: center center;
     background-size: 24px 24px;
@@ -86,7 +86,7 @@ body.dark #sidebar, body.dark #toolbar {
 }
 #current_colors {
     position: relative;
-    width: 48px;
+    width: var(--sidebar-width);
     height: 48px;
 }
 #current_colors > canvas {
@@ -110,8 +110,8 @@ body.dark #current_colors > canvas {
 }
 #swatches {
     column-gap: 0px;
-    column-count: 2;
-    width: 48px;
+    column-count: 3;
+    width: var(--sidebar-width);
     min-height: 192px;
 }
 #swatches > div {
@@ -135,8 +135,8 @@ body.dark #current_colors > canvas {
     background-image: url("../img/selected_fg.png"), url("../img/selected_bg.png");;
 }
 #layers_panel {
-    padding: 6px 4px;
-    font-size: 9px;
+    padding: 6px 6px;
+    font-size: 8px;
 }
 #layers_header {
     display: flex;
@@ -156,7 +156,7 @@ body.dark #current_colors > canvas {
     min-height: 18px;
     border: none;
     cursor: pointer;
-    font-size: 12px;
+    font-size: 10px;
     line-height: 14px;
     border-radius: 3px;
 }
@@ -171,8 +171,8 @@ body.dark #current_colors > canvas {
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: 4px;
-    padding: 4px;
+    gap: 3px;
+    padding: 3px;
     border-radius: 3px;
     margin-bottom: 2px;
     background-color: rgba(0, 0, 0, 0.05);
@@ -196,23 +196,23 @@ body.dark .layer-row.active {
 .layer-controls {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
 }
 .layer-order-controls {
     display: flex;
-    gap: 4px;
+    gap: 2px;
 }
 .layer-action-controls {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 2px;
 }
 .layer-move-up,
 .layer-move-down {
     flex: 1 1 0;
-    min-height: 18px;
+    min-height: 16px;
     font-size: 9px;
-    line-height: 14px;
+    line-height: 12px;
     border: none;
     border-radius: 3px;
     cursor: pointer;
@@ -228,11 +228,12 @@ body.dark .layer-move-down {
     cursor: default;
 }
 .layer-visibility,
+.layer-duplicate,
 .layer-delete {
     width: 100%;
-    min-height: 18px;
+    min-height: 16px;
     font-size: 9px;
-    line-height: 14px;
+    line-height: 12px;
     border: none;
     border-radius: 3px;
     cursor: pointer;
@@ -243,26 +244,36 @@ body.dark .layer-move-down {
 body.dark .layer-visibility {
     background-color: rgba(255, 255, 255, 0.1);
 }
+.layer-duplicate {
+    background-color: rgba(0, 0, 0, 0.1);
+}
+body.dark .layer-duplicate {
+    background-color: rgba(255, 255, 255, 0.1);
+}
 .layer-delete {
     background-color: rgba(200, 64, 64, 0.2);
 }
+.layer-duplicate:disabled,
 .layer-delete:disabled {
     opacity: 0.4;
     cursor: default;
 }
 .layer-name {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 500;
+    font-size: 10px;
 }
 .layer-active-indicator {
     margin-left: 6px;
-    padding: 1px 4px;
+    padding: 0 4px;
     border-radius: 3px;
     background-color: rgba(0, 0, 0, 0.15);
     font-size: 8px;
-    text-transform: uppercase;
 }
 body.dark .layer-active-indicator {
     background-color: rgba(255, 255, 255, 0.2);

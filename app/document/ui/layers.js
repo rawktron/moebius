@@ -17,12 +17,20 @@ function render_layers(layers = []) {
         row.classList.add("layer-row");
         if (layer.active) row.classList.add("active");
         row.dataset.layerId = layer.id;
-        row.title = layer.active ? "Active layer" : "Click to set active layer";
+        const display_name = (() => {
+            if (layer.name) {
+                const cleaned = layer.name.replace(/layer/ig, "").trim();
+                return cleaned.length ? cleaned : `#${layer.index + 1}`;
+            }
+            return `#${layer.index + 1}`;
+        })();
+        const title_name = layer.name && layer.name.trim().length ? layer.name : `Layer ${layer.index + 1}`;
+        row.title = layer.active ? `${title_name} (active)` : `Click to activate ${title_name}`;
 
         const visibility_button = document.createElement("button");
         visibility_button.classList.add("layer-visibility");
-        visibility_button.textContent = layer.visible ? "On" : "Off";
-        visibility_button.title = layer.visible ? "Hide layer" : "Show layer";
+        visibility_button.textContent = layer.visible ? "V" : "H";
+        visibility_button.title = layer.visible ? "Click to hide layer" : "Click to show layer";
         visibility_button.addEventListener("click", (event) => {
             event.stopPropagation();
             doc.set_layer_visibility(layer.id, !layer.visible);
@@ -30,7 +38,7 @@ function render_layers(layers = []) {
 
         const name_span = document.createElement("span");
         name_span.classList.add("layer-name");
-        name_span.textContent = layer.name;
+        name_span.textContent = display_name;
         name_span.title = "Double-click to rename";
         name_span.addEventListener("dblclick", (event) => {
             event.stopPropagation();
@@ -44,7 +52,7 @@ function render_layers(layers = []) {
         if (layer.active) {
             const active_badge = document.createElement("span");
             active_badge.classList.add("layer-active-indicator");
-            active_badge.textContent = "Editing";
+            active_badge.textContent = "★";
             name_span.appendChild(active_badge);
         }
 
@@ -70,7 +78,7 @@ function render_layers(layers = []) {
 
         const delete_button = document.createElement("button");
         delete_button.classList.add("layer-delete");
-        delete_button.textContent = "Del";
+        delete_button.textContent = "X";
         delete_button.title = "Delete layer";
         delete_button.disabled = layers.length <= 1;
         delete_button.addEventListener("click", (event) => {
@@ -89,9 +97,19 @@ function render_layers(layers = []) {
         order_controls.appendChild(move_up_button);
         order_controls.appendChild(move_down_button);
 
+        const duplicate_button = document.createElement("button");
+        duplicate_button.classList.add("layer-duplicate");
+        duplicate_button.textContent = "⧉";
+        duplicate_button.title = "Duplicate layer";
+        duplicate_button.addEventListener("click", (event) => {
+            event.stopPropagation();
+            doc.duplicate_layer(layer.id);
+        });
+
         const action_controls = document.createElement("div");
         action_controls.classList.add("layer-action-controls");
         action_controls.appendChild(visibility_button);
+        action_controls.appendChild(duplicate_button);
         action_controls.appendChild(delete_button);
 
         const controls = document.createElement("div");

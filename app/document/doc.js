@@ -15,7 +15,7 @@ let nick, group;
 let connection;
 const SIXTEEN_COLORS_API_KEY = "mirebitqv2ualog65ifv2p1a5076soh9";
 let retention = "8035200";
-const undo_types = {INDIVIDUAL: 0, RESIZE: 1, INSERT_ROW: 2, DELETE_ROW: 3, INSERT_COLUMN: 4, DELETE_COLUMN: 5, SCROLL_CANVAS_UP: 6, SCROLL_CANVAS_DOWN: 7, SCROLL_CANVAS_LEFT: 8, SCROLL_CANVAS_RIGHT: 9, LAYER_REORDER: 10, LAYER_FLATTEN: 11};
+const undo_types = {INDIVIDUAL: 0, RESIZE: 1, INSERT_ROW: 2, DELETE_ROW: 3, INSERT_COLUMN: 4, DELETE_COLUMN: 5, SCROLL_CANVAS_UP: 6, SCROLL_CANVAS_DOWN: 7, SCROLL_CANVAS_LEFT: 8, SCROLL_CANVAS_RIGHT: 9, LAYER_REORDER: 10, LAYER_FLATTEN: 11, LAYER_DUPLICATE: 12};
 const fsPromises = fs.promises;
 
 function clone_block(block = {code: 32, fg: 7, bg: 0}) {
@@ -236,7 +236,7 @@ function restore_layer_snapshot(snapshot) {
         visible: layer_snapshot.visible,
         data: layer_snapshot.data.map((block) => clone_block(block))
     }));
-    next_layer_id = layers.reduce((max, layer) => Math.max(max, layer.id), 0) + 1;
+        next_layer_id = layers.length ? layers.reduce((max, layer) => Math.max(max, layer.id), 0) + 1 : 1;
     active_layer_id = snapshot.activeLayerId;
     if (!get_active_layer() && layers.length) active_layer_id = layers[0].id;
     rebuild_composite();
@@ -921,6 +921,14 @@ class UndoHistory extends events.EventEmitter {
         this.redo_layer_operation(undo_types.LAYER_FLATTEN, snapshot);
     }
 
+    undo_layer_duplicate(snapshot) {
+        this.undo_layer_operation(undo_types.LAYER_DUPLICATE, snapshot);
+    }
+
+    redo_layer_duplicate(snapshot) {
+        this.redo_layer_operation(undo_types.LAYER_DUPLICATE, snapshot);
+    }
+
     undo() {
         if (this.undo_buffer.length) {
             const undo = this.undo_buffer.pop();
@@ -937,6 +945,7 @@ class UndoHistory extends events.EventEmitter {
                 case undo_types.SCROLL_CANVAS_RIGHT: this.undo_scroll_canvas_right(); break;
                 case undo_types.LAYER_REORDER: this.undo_layer_reorder(undo.data); break;
                 case undo_types.LAYER_FLATTEN: this.undo_layer_flatten(undo.data); break;
+                case undo_types.LAYER_DUPLICATE: this.undo_layer_duplicate(undo.data); break;
             }
             send("enable_redo");
             if (this.undo_buffer.length == 0) send("disable_undo");
@@ -959,6 +968,7 @@ class UndoHistory extends events.EventEmitter {
                 case undo_types.SCROLL_CANVAS_RIGHT: this.redo_scroll_canvas_right(); break;
                 case undo_types.LAYER_REORDER: this.redo_layer_reorder(redo.data); break;
                 case undo_types.LAYER_FLATTEN: this.redo_layer_flatten(redo.data); break;
+                case undo_types.LAYER_DUPLICATE: this.redo_layer_duplicate(redo.data); break;
             }
             send("enable_undo");
             if (this.redo_buffer.length == 0) send("disable_redo");
@@ -1524,6 +1534,30 @@ class TextModeDoc extends events.EventEmitter {
         const current_index = layers.findIndex((layer) => layer.id === layer_id);
         if (current_index <= 0) return;
         this.move_layer(layer_id, current_index - 1);
+    }
+
+    duplicate_layer(layer_id = active_layer_id) {
+        if (connection) return;
+        const source_layer = get_layer_by_id(layer_id);
+        if (!source_layer) return;
+        this.undo_history.start_chunk(undo_types.LAYER_DUPLICATE, snapshot_layers_state());
+        const source_index = layers.findIndex((layer) => layer.id === source_layer.id);
+        if (source_index === -1) return;
+        const existing_names = new Set(layers.map((layer) => layer.name));
+        const base_name = (source_layer.name && source_layer.name.trim().length) ? source_layer.name.trim() : `Layer ${source_index + 1}`;
+        let duplicate_name = base_name;
+        let suffix = 2;
+        while (duplicate_name && existing_names.has(duplicate_name)) {
+            duplicate_name = `${base_name} ${suffix++}`;
+        }
+        const duplicated = create_layer_from_data(source_layer.data, duplicate_name, source_layer.visible);
+        layers.splice(source_index + 1, 0, duplicated);
+        active_layer_id = duplicated.id;
+        rebuild_composite();
+        this.start_rendering();
+        this.emit("active_layer_changed", active_layer_id);
+        this.emit("layers_changed", this.layer_state());
+        if (!connection) send("document_changed");
     }
 
     flatten_layers() {
